@@ -117,7 +117,8 @@ textarea{min-height:66px;resize:vertical}
 .toast{
  position:fixed;left:50%;bottom:24px;transform:translate(-50%,30px);
  opacity:0;pointer-events:none;background:#10351e;border:1px solid var(--green);
- padding:12px 18px;border-radius:14px;font-weight:900;transition:.25s;z-index:10
+ padding:12px 18px;border-radius:14px;font-weight:900;transition:.25s;z-index:10;
+ width:max-content;max-width:90vw;text-align:center
 }
 .toast.show{opacity:1;transform:translate(-50%,0)}
 .confetti{position:fixed;top:-12px;width:8px;height:13px;z-index:9;animation:fall 1.3s linear forwards}
@@ -236,7 +237,8 @@ footer{text-align:center;color:#668573;font-size:11px;margin-top:22px}
 
  <div class="panel sidebox">
   <h2 style="font-size:16px;margin:0 0 8px">🔧 Game settings</h2>
-  <div class="controls"><button id="sound">🔊 Sound: ON</button><button id="reset">Reset today's tasks</button></div>
+  <div class="controls"><button id="sound">🔔 Alarms + sound: ON</button><button id="reset">Reset today's tasks</button></div>
+  <p class="muted">Three beeps mark the end of every scheduled block. Keep this page open for automatic alarms. Sound must be activated by clicking the button once.</p>
   <p class="muted">XP, coins, streaks, rewards and checkmarks are saved in this browser on this device.</p>
  </div>
 </aside>
@@ -271,6 +273,9 @@ $('breakfastMode').value=breakfastMode;
 $('lunchMode').value=lunchMode;
 
 let tasks=[];
+let audioContext=null;
+let lastAlarmCheck=Date.now();
+let firedAlarms=new Set();
 
 function save(){localStorage.setItem('questData',JSON.stringify(data))}
 function pad(n){return String(n).padStart(2,'0')}
@@ -293,17 +298,16 @@ function addBreak(start,end,name='Short break'){
 
 function buildSchedule(){
  tasks=[];
- const breakfast=breakfastMode==='father'?550:480; // 9:10 or 8:00
- const lunch=lunchMode==='weekday'?660:730; // 11:00 or 12:10
+ const breakfast=breakfastMode==='father'?550:480;
+ const lunch=lunchMode==='weekday'?660:730;
  const lunchEnd=lunchMode==='weekday'?690:770;
+
  addTask(420,435,'Wake up + get ready','Make your bed, wash up and get set.',5,5,'routine','wake');
  addTask(435,465,'Morning walk','Get outside. Keep your phone away.',8,8,'break','walk');
 
- // Study before breakfast when there is enough time.
  addStudy(465,breakfast,'Main subject — morning');
  addTask(breakfast,breakfast+30,'Breakfast','Eat properly and set up your desk.',5,5,'break','breakfast');
 
- // Study after breakfast, up to the lunch preparation buffer.
  let afterBreakfast=breakfast+30;
  let preLunchEnd=lunch-15;
  if(preLunchEnd-afterBreakfast>25){
@@ -317,20 +321,17 @@ function buildSchedule(){
 
  addTask(lunch,lunchEnd,'Lunch + rest','Eat properly and take a proper break.',5,5,'break','lunch');
 
- // Afternoon: focused study, breaks, Social Studies, Science and language.
  let p=lunchEnd+15;
  addStudy(p,p+105,'Main subject — afternoon block 1');
  addBreak(p+105,p+120,'Break + movement');
  addStudy(p+120,p+210,'Main subject — afternoon block 2');
  addBreak(p+210,p+225,'Afternoon reset');
 
- // If weekend lunch shifts later, keep the afternoon plan realistic.
  let socialStart=p+225;
  addTask(socialStart,socialStart+60,'Social Studies','Recall key points and write short answers.',15,12,'study','social');
  addTask(socialStart+60,socialStart+90,'Science recall','Review one topic with notes closed.',8,8,'study','science');
 
  let langStart=socialStart+90;
- const dayNumber=Math.floor(new Date(new Date().getFullYear(),0,1).setHours(0,0,0,0));
  const dayIndex=Math.floor((new Date().setHours(0,0,0,0)-new Date(new Date().getFullYear(),0,1).getTime())/86400000);
  const language=dayIndex%2===0?'English':'Nepali';
  addTask(langStart,langStart+30,language+' — daily language practice',
@@ -343,10 +344,9 @@ function buildSchedule(){
  addTask(1170,1200,'Prepare for tomorrow','Arrange books, set your target and wind down.',5,5,'routine','prepare');
  addTask(1200,1260,'Wind down + sleep routine','Screens away. Protect your sleep.',5,5,'routine','sleep');
 
- // Sort by start time and discard accidental overlaps.
  tasks.sort((a,b)=>a.start-b.start);
  $('scheduleInfo').textContent=
-  `Breakfast: ${timeText(breakfast)} · Lunch: ${timeText(lunch)} · Language: ${language} · Aim for focused work, with breaks between blocks.`;
+  `Breakfast: ${timeText(breakfast)} · Lunch: ${timeText(lunch)} · Language: ${language} · Alarms ring at the end of every block.`;
 }
 
 function doneToday(){return data.done[keyDate()]||[]}
@@ -379,22 +379,66 @@ function renderTasks(){
 }
 function safeId(s){return 'task-'+s.replace(/[^a-z0-9]/gi,'-')}
 
+function getAudio(){
+ if(!audioContext){
+  const AudioClass=window.AudioContext||window.webkitAudioContext;
+  if(!AudioClass)return null;
+  audioContext=new AudioClass();
+ }
+ if(audioContext.state==='suspended')audioContext.resume();
+ return audioContext;
+}
+function playTone(frequency,start,duration){
+ const c=getAudio();
+ if(!c)return;
+ const o=c.createOscillator(),g=c.createGain();
+ o.type='sine';
+ o.frequency.setValueAtTime(frequency,start);
+ g.gain.setValueAtTime(.0001,start);
+ g.gain.exponentialRampToValueAtTime(.12,start+.025);
+ g.gain.exponentialRampToValueAtTime(.0001,start+duration);
+ o.connect(g);g.connect(c.destination);
+ o.start(start);o.stop(start+duration+.03);
+}
 function sound(){
  if(!data.sound)return;
- try{
-  let c=new(window.AudioContext||window.webkitAudioContext)();
-  let o=c.createOscillator(),g=c.createGain();
-  o.connect(g);g.connect(c.destination);
-  o.frequency.setValueAtTime(660,c.currentTime);
-  o.frequency.setValueAtTime(880,c.currentTime+.09);
-  g.gain.setValueAtTime(.08,c.currentTime);
-  g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.24);
-  o.start();o.stop(c.currentTime+.25);
- }catch(e){}
+ const c=getAudio();
+ if(!c)return;
+ playTone(660,c.currentTime,.22);
+ playTone(880,c.currentTime+.11,.22);
+}
+function alarm(){
+ if(!data.sound)return;
+ const c=getAudio();
+ if(!c)return;
+ const now=c.currentTime;
+ playTone(740,now,.25);
+ playTone(880,now+.38,.25);
+ playTone(740,now+.76,.25);
+}
+function checkAlarms(){
+ const now=Date.now();
+ const previous=lastAlarmCheck;
+ lastAlarmCheck=now;
+
+ // Avoid triggering yesterday's timetable after the date changes.
+ if(new Date(previous).toDateString()!==new Date(now).toDateString())return;
+
+ for(const t of tasks){
+  const end=new Date();
+  end.setHours(0,0,0,0);
+  end.setMinutes(t.end);
+  const alarmKey=keyDate()+'-'+t.id;
+  if(end.getTime()>previous&&end.getTime()<=now&&!firedAlarms.has(alarmKey)){
+   firedAlarms.add(alarmKey);
+   alarm();
+   toast('⏰ TIME! '+t.name+' has finished.');
+  }
+ }
 }
 function toast(s){
  $('toast').textContent=s;$('toast').classList.add('show');
- setTimeout(()=>$('toast').classList.remove('show'),1800);
+ setTimeout(()=>$('toast').classList.remove('show'),2500);
 }
 function confetti(){
  for(let i=0;i<42;i++){
@@ -437,6 +481,8 @@ function updateClock(){
  let d=new Date();
  $('clock').textContent=d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});
  $('date').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
+ checkAlarms();
+
  let m=d.getHours()*60+d.getMinutes();
  let i=tasks.findIndex(t=>m>=t.start&&m<t.end);
  document.querySelectorAll('.task').forEach(e=>e.classList.remove('active'));
@@ -484,8 +530,12 @@ $('addReward').onclick=()=>{
 };
 $('sound').onclick=()=>{
  data.sound=!data.sound;save();
- $('sound').textContent=data.sound?'🔊 Sound: ON':'🔇 Sound: OFF';
- toast(data.sound?'Sound on':'Sound off');
+ $('sound').textContent=data.sound?'🔔 Alarms + sound: ON':'🔇 Alarms + sound: OFF';
+ if(data.sound){
+  getAudio();
+  sound();
+  toast('Alarms activated!');
+ }else toast('Alarms muted');
 };
 $('reset').onclick=()=>{
  if(confirm('Reset only today’s task checkmarks? Your XP and coins will stay.')){
@@ -503,519 +553,7 @@ function updateCountdown(){
  $('cdMinutes').textContent=pad(minutes);$('cdSeconds').textContent=pad(seconds);
 }
 
-$('sound').textContent=data.sound?'🔊 Sound: ON':'🔇 Sound: OFF';
-buildSchedule();render();updateCountdown();
-setInterval(updateClock,1000);
-setInterval(updateCountdown,1000);
-</script>
-</body>
-</html>
-``````html
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SEE QUEST 3.0 — Command Centre</title>
-<style>
-:root{
- --bg:#050b08;--panel:#0c1812;--line:#1d4930;
- --text:#edfff2;--muted:#91ae9b;--green:#53f58b;
- --gold:#ffd166;--red:#ff343f;
-}
-*{box-sizing:border-box}
-body{
- margin:0;color:var(--text);min-height:100vh;
- background:radial-gradient(ellipse at 12% 0%,#164c2b66,transparent 38%),
- radial-gradient(ellipse at 100% 25%,#0b562d33,transparent 35%),var(--bg);
- font:15px/1.5 Inter,system-ui,Arial,sans-serif
-}
-.wrap{max-width:1120px;margin:auto;padding:26px 18px 55px}
-.top,.brand,.levelrow,.sectionhead,.nowbottom,.countdown-head{
- display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap
-}
-.brand{justify-content:flex-start}
-.logo{
- width:48px;height:48px;border-radius:15px;display:grid;place-items:center;
- font-size:24px;background:linear-gradient(135deg,#16a34a,#4ade80);
- box-shadow:0 0 25px #36f47777
-}
-.kicker{font-size:11px;color:var(--green);font-weight:900;letter-spacing:2px}
-h1{font-size:clamp(25px,4vw,36px);margin:2px 0;line-height:1.1}
-.sub,.muted{color:var(--muted);font-size:12px}
-.clock{
- background:#0b1811;border:1px solid var(--line);border-radius:15px;
- padding:10px 15px;min-width:165px;text-align:right
-}
-.clock b{font-size:25px;color:var(--green)}
-.clock span{display:block;color:var(--muted);font-size:11px}
-.panel{
- background:linear-gradient(145deg,#102219f5,#09140df5);
- border:1px solid #1b432b;border-radius:19px;padding:18px;
- box-shadow:0 12px 35px #0005,0 0 20px #19c9680a
-}
-.hero{display:grid;grid-template-columns:1.2fr .8fr;gap:15px;margin-top:22px}
-.level{font-size:12px;color:var(--gold);font-weight:900}
-.xpbar,.progress{height:9px;border-radius:20px;background:#1b3325;overflow:hidden;margin-top:8px}
-.xpfill{height:100%;background:linear-gradient(90deg,#16c75a,#65ff9b);box-shadow:0 0 12px #48f58a99}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:16px}
-.stat{background:#09150e;border:1px solid #1b3d29;border-radius:13px;padding:11px}
-.stat strong{display:block;font-size:22px;color:var(--green)}
-.stat small{color:var(--muted);font-size:10px;text-transform:uppercase}
-.now{display:flex;flex-direction:column;justify-content:space-between;min-height:190px}
-.tag{
- display:inline-flex;width:max-content;padding:4px 9px;border:1px solid #286c42;
- background:#102b1b;color:#8cffb1;border-radius:99px;font-size:10px;font-weight:900
-}
-.now h2{font-size:23px;margin:12px 0 3px}
-.now p{color:var(--muted);font-size:13px;margin:0}
-.gold{color:var(--gold);font-weight:900;font-size:13px}
-button,select{
- font:inherit;color:var(--text);background:#14271b;border:1px solid #2c5639;
- border-radius:11px;padding:9px 13px;font-weight:800;cursor:pointer
-}
-button:hover{border-color:var(--green);box-shadow:0 0 13px #36e87533}
-button.primary{
- background:linear-gradient(135deg,#13883e,#20c866);
- border-color:#43f18b;color:#031108
-}
-button:disabled{opacity:.4;cursor:not-allowed}
-.main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(270px,.7fr);gap:15px;margin-top:15px}
-.sectionhead{margin-bottom:12px}
-.sectionhead h2{font-size:17px;margin:0}
-.task{
- display:grid;grid-template-columns:85px 1fr auto;gap:11px;align-items:center;
- padding:12px 10px;border:1px solid transparent;border-bottom-color:#1c3b29;
- border-radius:12px
-}
-.task.active{background:#112d1d;border-color:#3b9d5e;box-shadow:inset 3px 0 var(--green)}
-.task.done{opacity:.58}
-.task.done .taskname{text-decoration:line-through}
-.when{font-size:11px;color:#a8d8b6;font-weight:900}
-.taskname{font-weight:800;font-size:14px}
-.detail{color:var(--muted);font-size:11px;margin-top:2px}
-.reward{color:var(--gold);font-size:11px;font-weight:900;white-space:nowrap}
-.task input{width:20px;height:20px;accent-color:#40ed80;cursor:pointer}
-.sidebox+.sidebox{margin-top:15px}
-.field{margin:12px 0}
-.field label{display:block;color:var(--muted);font-size:11px;margin-bottom:5px}
-input[type=text],textarea,select{
- width:100%;background:#08140c;border:1px solid #285037;
- border-radius:10px;padding:10px;color:var(--text);font:inherit
-}
-textarea{min-height:66px;resize:vertical}
-.shopitem{
- display:flex;justify-content:space-between;align-items:center;
- gap:10px;padding:10px 0;border-bottom:1px solid #1c3b29
-}
-.shopitem b{font-size:13px}
-.shopitem small{display:block;color:var(--muted);font-size:11px}
-.shopitem button{padding:7px 10px;font-size:11px}
-.tip{padding:11px 12px;border-left:3px solid var(--green);background:#0b2013;
- border-radius:0 10px 10px 0;color:#c5e8d0;font-size:12px;margin-top:12px}
-.controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
-.countdown{
- margin-top:15px;padding:22px;background:linear-gradient(125deg,#230b0d,#170b10 55%,#250b0e);
- border:1px solid #8e222b;border-radius:19px;
- box-shadow:0 0 20px #ff263522,inset 0 0 25px #ff263510
-}
-.countdown-title{font-size:17px;font-weight:950;color:#ff747b;text-shadow:0 0 15px #ff253a}
-.countdown-sub,.countdown-date{color:#c18d91;font-size:12px}
-.countdown-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:18px}
-.countdown-unit{background:#190b0f;border:1px solid #76202a;border-radius:13px;padding:13px 5px;text-align:center}
-.countdown-number{font-size:clamp(23px,5vw,36px);font-weight:950;color:#ff424d;text-shadow:0 0 17px #ff273f}
-.countdown-label{font-size:10px;color:#c77a80;font-weight:900}
-.countdown-date{margin-top:13px}
-.toast{
- position:fixed;left:50%;bottom:24px;transform:translate(-50%,30px);
- opacity:0;pointer-events:none;background:#10351e;border:1px solid var(--green);
- padding:12px 18px;border-radius:14px;font-weight:900;transition:.25s;z-index:10
-}
-.toast.show{opacity:1;transform:translate(-50%,0)}
-.confetti{position:fixed;top:-12px;width:8px;height:13px;z-index:9;animation:fall 1.3s linear forwards}
-@keyframes fall{to{transform:translateY(110vh) rotate(650deg);opacity:0}}
-footer{text-align:center;color:#668573;font-size:11px;margin-top:22px}
-@media(max-width:760px){
- .hero,.main{grid-template-columns:1fr}
- .clock{text-align:left;width:100%}
- .wrap{padding:18px 12px 40px}
- .task{grid-template-columns:68px 1fr auto;padding:11px 5px}
- .stats{gap:6px}.stat strong{font-size:19px}
-}
-@media(max-width:450px){.countdown-grid{gap:5px}.countdown-unit{padding:10px 2px}}
-</style>
-</head>
-<body>
-<div class="wrap">
-<header class="top">
- <div class="brand">
-  <div class="logo">⚡</div>
-  <div>
-   <div class="kicker">SEE 2083 · PLAYER DASHBOARD</div>
-   <h1>SEE QUEST 3.0</h1>
-   <p class="sub">Build consistency. Earn your result.</p>
-  </div>
- </div>
- <div class="clock"><b id="clock">--:--:--</b><span id="date"></span></div>
-</header>
-
-<section class="hero">
- <div class="panel">
-  <div class="levelrow">
-   <div><div class="level" id="level">LEVEL 1 · ROOKIE</div><div class="muted" id="xptext">0 / 100 XP</div></div>
-   <div class="gold">✦ <span id="coins">0</span> QUEST COINS</div>
-  </div>
-  <div class="xpbar"><div class="xpfill" id="xpfill"></div></div>
-  <div class="stats">
-   <div class="stat"><strong id="doneCount">0/0</strong><small>Tasks cleared</small></div>
-   <div class="stat"><strong id="streak">0</strong><small>Day streak</small></div>
-   <div class="stat"><strong id="totalXP">0</strong><small>Total XP</small></div>
-  </div>
- </div>
- <div class="panel now">
-  <div>
-   <span class="tag" id="nowtag">LOADING MISSION</span>
-   <h2 id="nowtitle">Preparing your quest…</h2>
-   <p id="nowdetail">Your current time block appears here.</p>
-  </div>
-  <div class="nowbottom">
-   <span class="gold" id="nowreward">Earn XP by completing tasks</span>
-   <button class="primary" id="completeNow">Clear mission ✓</button>
-  </div>
- </div>
-</section>
-
-<section class="countdown">
- <div class="countdown-head">
-  <div><div class="countdown-title">🔴 OPERATION: SEE 2083</div>
-  <div class="countdown-sub">The deadline is approaching. Make every day count.</div></div>
-  <span class="tag">FINAL COUNTDOWN</span>
- </div>
- <div class="countdown-grid">
-  <div class="countdown-unit"><div class="countdown-number" id="cdDays">--</div><div class="countdown-label">DAYS</div></div>
-  <div class="countdown-unit"><div class="countdown-number" id="cdHours">--</div><div class="countdown-label">HOURS</div></div>
-  <div class="countdown-unit"><div class="countdown-number" id="cdMinutes">--</div><div class="countdown-label">MINUTES</div></div>
-  <div class="countdown-unit"><div class="countdown-number" id="cdSeconds">--</div><div class="countdown-label">SECONDS</div></div>
- </div>
- <div class="countdown-date">Target: 11 March 2027 · Nepal Time</div>
-</section>
-
-<div class="main">
-<section class="panel">
- <div class="sectionhead"><h2>🗺️ Today's missions</h2><span class="muted">Complete missions to earn XP + coins</span></div>
- <div id="scheduleInfo" class="tip"></div>
- <div id="tasks"></div>
- <div class="tip">Study protocol: understand → close the book → solve alone → check → redo mistakes. Passive rereading is not mastery.</div>
-</section>
-<aside>
- <div class="panel sidebox">
-  <div class="sectionhead"><h2>⚙️ Schedule modes</h2></div>
-  <div class="field">
-   <label for="breakfastMode">Breakfast arrangement</label>
-   <select id="breakfastMode">
-    <option value="mother">Mother home · 8:00 AM</option>
-    <option value="father">Father home · 9:10 AM</option>
-   </select>
-  </div>
-  <div class="field">
-   <label for="lunchMode">Lunch arrangement</label>
-   <select id="lunchMode">
-    <option value="weekday">Weekday · 11:00 AM</option>
-    <option value="weekend">Weekend · 12:10 PM</option>
-   </select>
-  </div>
-  <button class="primary" id="applyModes">Apply schedule</button>
-  <p class="muted">Change these whenever your family's routine changes. Your completed missions and XP stay saved.</p>
- </div>
-
- <div class="panel sidebox">
-  <div class="sectionhead"><h2>🎒 Reward shop</h2><span class="gold">Spend coins</span></div>
-  <div class="muted">Choose rewards that don't interfere with sleep or study.</div>
-  <div id="shop"></div>
-  <div class="field"><label for="customReward">Add a reward</label><input id="customReward" type="text" placeholder="e.g. Family movie night"></div>
-  <div class="field"><label for="customCost">Coin price</label><input id="customCost" type="number" min="1" max="999" value="30"></div>
-  <button id="addReward">＋ Add reward</button>
- </div>
-
- <div class="panel sidebox">
-  <h2 style="font-size:16px;margin:0 0 8px">🎯 Main mission</h2>
-  <div class="field"><label for="subject">Main subject / chapter</label><input id="subject" type="text" placeholder="Mathematics — Algebra"></div>
-  <button class="primary" id="saveSubject">Save mission</button>
-  <div class="field"><label for="priority">One measurable target for today</label><textarea id="priority" placeholder="Finish exercise 5.3 and redo every wrong question."></textarea></div>
-  <button id="savePriority">Save target</button>
-  <div class="tip">If you miss a block, don't restart the day. Jump into the next mission.</div>
- </div>
-
- <div class="panel sidebox">
-  <h2 style="font-size:16px;margin:0 0 8px">🔧 Game settings</h2>
-  <div class="controls"><button id="sound">🔊 Sound: ON</button><button id="reset">Reset today's tasks</button></div>
-  <p class="muted">XP, coins, streaks, rewards and checkmarks are saved in this browser on this device.</p>
- </div>
-</aside>
-</div>
-<footer>Offline mini-game · 12-hour clock · Your progress is stored locally.</footer>
-</div>
-<div class="toast" id="toast"></div>
-
-<script>
-const $=id=>document.getElementById(id);
-const keyDate=()=>new Date().toLocaleDateString('en-CA');
-
-const defaultShop=[
- {name:"15 minutes of guilt-free hobby time",cost:25},
- {name:"Choose the evening music / playlist",cost:20},
- {name:"Pick a favourite snack for tomorrow",cost:35},
- {name:"30 minutes of a favourite offline activity",cost:45},
- {name:"Choose a weekend family activity",cost:80}
-];
-
-let data=JSON.parse(localStorage.getItem('questData')||'{}');
-data.coins??=0;data.xp??=0;data.totalXP??=0;data.streak??=0;
-data.lastDay??='';data.done??={};data.shop??=defaultShop;data.sound??=true;
-
-let subject=localStorage.getItem('questSubject')||'Mathematics';
-$('subject').value=subject;
-$('priority').value=localStorage.getItem('questPriority')||'';
-
-let breakfastMode=localStorage.getItem('questBreakfastMode')||'mother';
-let lunchMode=localStorage.getItem('questLunchMode')||'weekday';
-$('breakfastMode').value=breakfastMode;
-$('lunchMode').value=lunchMode;
-
-let tasks=[];
-
-function save(){localStorage.setItem('questData',JSON.stringify(data))}
-function pad(n){return String(n).padStart(2,'0')}
-function timeText(m){
- let h=Math.floor(m/60),min=m%60,ampm=h>=12?'PM':'AM';
- h=h%12||12;
- return `${h}:${pad(min)} ${ampm}`;
-}
-function addTask(start,end,name,detail,xp=5,coins=5,type='routine',id=name){
- tasks.push({start,end,name,detail,xp,coins,type,id});
-}
-function addStudy(start,end,name='Main subject'){
- if(end-start<20)return;
- addTask(start,end,name,`Focused work: ${subject}. Solve independently and mark mistakes.`,25,20,'study',name+'-'+start);
-}
-function addBreak(start,end,name='Short break'){
- if(end-start<5)return;
- addTask(start,end,name,'Step away from your desk, hydrate and reset.',5,5,'break',name+'-'+start);
-}
-
-function buildSchedule(){
- tasks=[];
- const breakfast=breakfastMode==='father'?550:480; // 9:10 or 8:00
- const lunch=lunchMode==='weekday'?660:730; // 11:00 or 12:10
- const lunchEnd=lunchMode==='weekday'?690:770;
- addTask(420,435,'Wake up + get ready','Make your bed, wash up and get set.',5,5,'routine','wake');
- addTask(435,465,'Morning walk','Get outside. Keep your phone away.',8,8,'break','walk');
-
- // Study before breakfast when there is enough time.
- addStudy(465,breakfast,'Main subject — morning');
- addTask(breakfast,breakfast+30,'Breakfast','Eat properly and set up your desk.',5,5,'break','breakfast');
-
- // Study after breakfast, up to the lunch preparation buffer.
- let afterBreakfast=breakfast+30;
- let preLunchEnd=lunch-15;
- if(preLunchEnd-afterBreakfast>25){
-  let firstEnd=Math.min(preLunchEnd,afterBreakfast+100);
-  addStudy(afterBreakfast,firstEnd,'Main subject — morning');
-  if(preLunchEnd-firstEnd>20){
-   addBreak(firstEnd,firstEnd+15);
-   addStudy(firstEnd+15,preLunchEnd,'Main subject — morning');
-  }
- }
-
- addTask(lunch,lunchEnd,'Lunch + rest','Eat properly and take a proper break.',5,5,'break','lunch');
-
- // Afternoon: focused study, breaks, Social Studies, Science and language.
- let p=lunchEnd+15;
- addStudy(p,p+105,'Main subject — afternoon block 1');
- addBreak(p+105,p+120,'Break + movement');
- addStudy(p+120,p+210,'Main subject — afternoon block 2');
- addBreak(p+210,p+225,'Afternoon reset');
-
- // If weekend lunch shifts later, keep the afternoon plan realistic.
- let socialStart=p+225;
- addTask(socialStart,socialStart+60,'Social Studies','Recall key points and write short answers.',15,12,'study','social');
- addTask(socialStart+60,socialStart+90,'Science recall','Review one topic with notes closed.',8,8,'study','science');
-
- let langStart=socialStart+90;
- const dayNumber=Math.floor(new Date(new Date().getFullYear(),0,1).setHours(0,0,0,0));
- const dayIndex=Math.floor((new Date().setHours(0,0,0,0)-new Date(new Date().getFullYear(),0,1).getTime())/86400000);
- const language=dayIndex%2===0?'English':'Nepali';
- addTask(langStart,langStart+30,language+' — daily language practice',
-  `30 minutes of ${language}: writing, grammar or reading practice.`,10,10,'study','language');
-
- let freeStart=langStart+30;
- if(freeStart<1140)addTask(freeStart,1140,'Free time / family / outdoors','Relax, move around and spend time with family.',5,5,'break','free');
-
- addTask(1140,1170,'Evening revision','Review formulas, recall key ideas and redo mistakes.',12,10,'study','evening');
- addTask(1170,1200,'Prepare for tomorrow','Arrange books, set your target and wind down.',5,5,'routine','prepare');
- addTask(1200,1260,'Wind down + sleep routine','Screens away. Protect your sleep.',5,5,'routine','sleep');
-
- // Sort by start time and discard accidental overlaps.
- tasks.sort((a,b)=>a.start-b.start);
- $('scheduleInfo').textContent=
-  `Breakfast: ${timeText(breakfast)} · Lunch: ${timeText(lunch)} · Language: ${language} · Aim for focused work, with breaks between blocks.`;
-}
-
-function doneToday(){return data.done[keyDate()]||[]}
-function isDone(id){return doneToday().includes(id)}
-function level(){return Math.floor(data.totalXP/100)+1}
-
-function renderStats(){
- let lv=level(),within=data.totalXP%100;
- $('level').textContent=`LEVEL ${lv} · ${['ROOKIE','GRINDER','FOCUSED','SCHOLAR','ELITE','LEGEND'][Math.min(5,lv-1)]}`;
- $('xptext').textContent=`${within} / 100 XP to next level`;
- $('xpfill').style.width=within+'%';
- $('coins').textContent=data.coins;
- $('totalXP').textContent=data.totalXP;
- $('streak').textContent=data.streak;
- $('doneCount').textContent=`${doneToday().length}/${tasks.length}`;
-}
-
-function renderTasks(){
- $('tasks').innerHTML=tasks.map(t=>`
- <div class="task ${isDone(t.id)?'done':''}" id="${safeId(t.id)}">
-  <div class="when">${timeText(t.start)}<br>– ${timeText(t.end)}</div>
-  <div><div class="taskname">${t.name.replaceAll('Main subject',subject)}</div>
-   <div class="detail">${t.detail}</div></div>
-  <label class="reward">+${t.xp} XP<br>+${t.coins} 🪙
-   <input type="checkbox" data-id="${encodeURIComponent(t.id)}" ${isDone(t.id)?'checked':''} aria-label="Complete ${t.name}">
-  </label>
- </div>`).join('');
- document.querySelectorAll('[data-id]').forEach(el=>
-  el.addEventListener('change',()=>complete(decodeURIComponent(el.dataset.id))));
-}
-function safeId(s){return 'task-'+s.replace(/[^a-z0-9]/gi,'-')}
-
-function sound(){
- if(!data.sound)return;
- try{
-  let c=new(window.AudioContext||window.webkitAudioContext)();
-  let o=c.createOscillator(),g=c.createGain();
-  o.connect(g);g.connect(c.destination);
-  o.frequency.setValueAtTime(660,c.currentTime);
-  o.frequency.setValueAtTime(880,c.currentTime+.09);
-  g.gain.setValueAtTime(.08,c.currentTime);
-  g.gain.exponentialRampToValueAtTime(.001,c.currentTime+.24);
-  o.start();o.stop(c.currentTime+.25);
- }catch(e){}
-}
-function toast(s){
- $('toast').textContent=s;$('toast').classList.add('show');
- setTimeout(()=>$('toast').classList.remove('show'),1800);
-}
-function confetti(){
- for(let i=0;i<42;i++){
-  let e=document.createElement('i');e.className='confetti';
-  e.style.left=Math.random()*100+'vw';
-  e.style.background=['#53f58b','#ffd166','#19c968','#e6a3ff'][i%4];
-  e.style.animationDelay=Math.random()*.35+'s';
-  document.body.append(e);setTimeout(()=>e.remove(),1700);
- }
-}
-function complete(id){
- let d=doneToday();
- if(d.includes(id))return;
- const t=tasks.find(x=>x.id===id);if(!t)return;
- d.push(id);data.done[keyDate()]=d;
- data.xp+=t.xp;data.totalXP+=t.xp;data.coins+=t.coins;
- if(d.length===tasks.length){
-  data.coins+=25;data.totalXP+=25;
-  toast('FULL CLEAR! +25 bonus XP and coins!');
- }else toast(`MISSION CLEARED! +${t.xp} XP · +${t.coins} coins`);
- if(d.length===1&&data.lastDay!==keyDate()){
-  let yesterday=new Date();yesterday.setDate(yesterday.getDate()-1);
-  let y=yesterday.toLocaleDateString('en-CA');
-  data.streak=data.lastDay===y?data.streak+1:1;
-  data.lastDay=keyDate();
- }
- save();sound();confetti();render();
-}
-function renderShop(){
- $('shop').innerHTML=data.shop.map((r,i)=>`
- <div class="shopitem"><div><b>${r.name}</b><small>${r.cost} quest coins</small></div>
- <button data-buy="${i}" ${data.coins<r.cost?'disabled':''}>Redeem</button></div>`).join('');
- document.querySelectorAll('[data-buy]').forEach(b=>b.onclick=()=>{
-  let r=data.shop[+b.dataset.buy];if(data.coins<r.cost)return;
-  data.coins-=r.cost;save();renderStats();renderShop();
-  toast('Reward redeemed: '+r.name);sound();
- });
-}
-function updateClock(){
- let d=new Date();
- $('clock').textContent=d.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true});
- $('date').textContent=d.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
- let m=d.getHours()*60+d.getMinutes();
- let i=tasks.findIndex(t=>m>=t.start&&m<t.end);
- document.querySelectorAll('.task').forEach(e=>e.classList.remove('active'));
- if(i>=0){
-  const t=tasks[i];$(safeId(t.id))?.classList.add('active');
-  $('nowtag').textContent='ACTIVE MISSION · '+timeText(t.start)+' – '+timeText(t.end);
-  $('nowtitle').textContent=t.name.replaceAll('Main subject',subject);
-  $('nowdetail').textContent=t.detail;
-  $('nowreward').textContent=`Reward: +${t.xp} XP + ${t.coins} coins`;
-  $('completeNow').disabled=isDone(t.id);
-  $('completeNow').textContent=isDone(t.id)?'Mission cleared ✓':'Clear mission ✓';
-  $('completeNow').onclick=()=>complete(t.id);
- }else{
-  $('nowtag').textContent='QUEST PAUSED';
-  $('nowtitle').textContent='No active mission right now';
-  $('nowdetail').textContent='Use this time to rest, eat or reset.';
-  $('nowreward').textContent='Keep the routine steady';
-  $('completeNow').disabled=true;
- }
-}
-function render(){renderStats();renderTasks();renderShop();updateClock()}
-
-$('applyModes').onclick=()=>{
- breakfastMode=$('breakfastMode').value;
- lunchMode=$('lunchMode').value;
- localStorage.setItem('questBreakfastMode',breakfastMode);
- localStorage.setItem('questLunchMode',lunchMode);
- buildSchedule();render();
- toast('Your timetable has been updated!');
-};
-$('saveSubject').onclick=()=>{
- subject=$('subject').value.trim()||'Main subject';
- localStorage.setItem('questSubject',subject);
- buildSchedule();render();toast('Main mission updated');
-};
-$('savePriority').onclick=()=>{
- localStorage.setItem('questPriority',$('priority').value);
- toast('Daily target saved');
-};
-$('addReward').onclick=()=>{
- let n=$('customReward').value.trim(),c=parseInt($('customCost').value,10);
- if(!n||!Number.isFinite(c)||c<1||c>999){toast('Enter a reward and price from 1–999');return}
- data.shop.push({name:n,cost:c});save();
- $('customReward').value='';renderShop();toast('Reward added');
-};
-$('sound').onclick=()=>{
- data.sound=!data.sound;save();
- $('sound').textContent=data.sound?'🔊 Sound: ON':'🔇 Sound: OFF';
- toast(data.sound?'Sound on':'Sound off');
-};
-$('reset').onclick=()=>{
- if(confirm('Reset only today’s task checkmarks? Your XP and coins will stay.')){
-  data.done[keyDate()]=[];save();render();toast('Today’s task board reset');
- }
-};
-function updateCountdown(){
- const target=new Date('2027-03-11T00:00:00+05:45').getTime();
- const remaining=target-Date.now();
- const days=Math.max(0,Math.floor(remaining/86400000));
- const hours=Math.max(0,Math.floor((remaining%86400000)/3600000));
- const minutes=Math.max(0,Math.floor((remaining%3600000)/60000));
- const seconds=Math.max(0,Math.floor((remaining%60000)/1000));
- $('cdDays').textContent=days;$('cdHours').textContent=pad(hours);
- $('cdMinutes').textContent=pad(minutes);$('cdSeconds').textContent=pad(seconds);
-}
-
-$('sound').textContent=data.sound?'🔊 Sound: ON':'🔇 Sound: OFF';
+$('sound').textContent=data.sound?'🔔 Alarms + sound: ON':'🔇 Alarms + sound: OFF';
 buildSchedule();render();updateCountdown();
 setInterval(updateClock,1000);
 setInterval(updateCountdown,1000);
